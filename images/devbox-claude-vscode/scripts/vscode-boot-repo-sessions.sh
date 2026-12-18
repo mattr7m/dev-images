@@ -40,5 +40,7 @@ for tree in "${trees[@]}"; do
   base=$(basename "$tree")
   name="${base%%@*}"
   [ "$base" = "$name" ] || name="${name}:${base#*@}"
-  tmux new-window -d -t main -c "$tree" -n "$name" 'claude --continue || claude' || true
+  # -t "main:" — the trailing colon forces SESSION interpretation; a bare
+  # `main` also matches a window *named* main and then collides on its index.
+  tmux new-window -d -t "main:" -c "$tree" -n "$name" 'claude --continue || claude' || true
 done
