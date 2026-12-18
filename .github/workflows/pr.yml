@@ -108,9 +108,10 @@ jobs:
           done
           [ -n "$ok" ] || fail "code-server /login never came up"
           docker exec boot-ccv curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' http://127.0.0.1:8080/ | grep -E '^302 .*/login'
-          # authenticated workbench load: login POST -> 302, authed GET / -> 200
+          # authenticated workbench load: login POST -> 302, then authed GET /
+          # -> 302 to /?folder=<CODE_SERVER_FOLDER> -> 200 (follow with -L)
           docker exec boot-ccv sh -c 'curl -s -c /tmp/jar -o /dev/null -w "%{http_code}\n" --data-urlencode "password=ci-smoke-pw" http://127.0.0.1:8080/login' | grep -q '^302'
-          docker exec boot-ccv sh -c 'curl -s -b /tmp/jar -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/' | grep -q '^200'
+          docker exec boot-ccv sh -c 'curl -s -b /tmp/jar -L -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/' | grep -q '^200'
           # user-data + extensions dirs exist on the PVC path (mkdir -p before
           # start — the non-recursive-create bug that dropped built-in git)
           docker exec boot-ccv test -d /home/claude/.local/share/code-server/extensions
