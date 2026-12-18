@@ -186,7 +186,9 @@ jobs:
             chmod +x /tmp/stubbin/claude'
           run_hook() {
             docker exec ccv-sess tmux kill-server 2>/dev/null || true
-            docker exec ccv-sess tmux new-session -d -s main -c /workspace
+            # -n main: tmux names the initial window after its command (sh) by
+            # default; pin it so the expected window set is exact.
+            docker exec ccv-sess tmux new-session -d -s main -c /workspace -n main
             docker exec -e PATH=/tmp/stubbin:/usr/local/bin:/usr/bin:/bin \
               -e CLAUDE_REPO_SESSIONS="${1:-}" -e CLAUDE_REPO_SESSIONS_MAX="${2:-}" \
               ccv-sess /etc/claude-agent-boot.d/70-repo-sessions.sh
