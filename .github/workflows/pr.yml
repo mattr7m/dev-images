@@ -156,9 +156,10 @@ jobs:
 
           # Repo-session fixture: two clones + one worktree. A stub `claude` on
           # PATH keeps the windows open deterministically.
+          # No CLAUDE_REPO_SESSIONS in the container env — each case below
+          # passes its own env so the unset case is genuinely unset.
           docker run -d --name smoke-$IMG-repos --user 1000 \
             --mount type=tmpfs,destination=/home/claude,tmpfs-mode=1777 \
-            -e CLAUDE_REPO_SESSIONS=true -e CLAUDE_REPO_SESSIONS_MAX=3 \
             --entrypoint sleep localhost/$IMG:latest 600
           docker exec smoke-$IMG-repos bash -c '
             set -e
@@ -169,7 +170,7 @@ jobs:
             touch -d "2 days ago" /workspace/repos/beta/gadget
             touch -d "1 day ago" "/workspace/repos/beta/gadget@feature-x"
             tmux new-session -d -s main sleep 300
-            PATH=/tmp/bin:$PATH bash /etc/devbox-claude/boot.d/20-claude-repo-sessions.sh
+            CLAUDE_REPO_SESSIONS=true PATH=/tmp/bin:$PATH bash /etc/devbox-claude/boot.d/20-claude-repo-sessions.sh
             sleep 1
             tmux list-windows -t main -F "#{window_name}" | tee /tmp/windows.txt
             grep -qx "widget" /tmp/windows.txt
@@ -180,7 +181,7 @@ jobs:
           docker exec smoke-$IMG-repos bash -c '
             set -e
             tmux kill-session -t main; tmux new-session -d -s main sleep 300
-            CLAUDE_REPO_SESSIONS_MAX=2 PATH=/tmp/bin:$PATH bash /etc/devbox-claude/boot.d/20-claude-repo-sessions.sh
+            CLAUDE_REPO_SESSIONS=true CLAUDE_REPO_SESSIONS_MAX=2 PATH=/tmp/bin:$PATH bash /etc/devbox-claude/boot.d/20-claude-repo-sessions.sh
             sleep 1
             tmux list-windows -t main -F "#{window_name}" > /tmp/windows.txt
             n=$(grep -cE "^(widget|gadget|gadget:feature-x)$" /tmp/windows.txt)
