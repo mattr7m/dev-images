@@ -1,9 +1,16 @@
-# devbox-claude-vscode — devbox-claude derivative with code-server (VS Code in the browser).
+# devbox-claude-vscode — devbox-claude derivative with code-server (VS Code in
+# the browser), wired into the image's boot path: code-server starts from
+# claude-agent-boot.sh's boot.d drop-ins (no Agent CR postStart hook needed),
+# state lives on the claude-home PVC, a pinned Open VSX extension set is baked
+# at build time, and per-repo Claude sessions can be restored on boot.
 # Built from repo root (after both bases):
 #   podman build -t devbox-claude-vscode -f images/devbox-claude-vscode/Containerfile .
 #
-# The devbox-claude dispatcher ENTRYPOINT + claude-agent-boot.sh contract is inherited
-# unchanged. code-server on 8080 does not collide with the controller-passed server port.
+# See images/devbox-claude-vscode/README.md for the env contract
+# (PASSWORD, CODE_SERVER_PORT, CODE_SERVER_FOLDER, CLAUDE_REPO_SESSIONS, ...).
+# The devbox-claude dispatcher ENTRYPOINT + claude-agent-boot.sh contract is
+# inherited; code-server on 8080 does not collide with the controller-passed
+# server port.
 
 FROM devbox-claude
 
@@ -14,16 +21,32 @@ ARG CODE_SERVER_VERSION="4.102.0"
 
 USER 0
 
+# Install code-server, then remove the root-owned state the installer leaves
+# under HOME=/tmp (a config.yaml with a build-time password, a data dir, and
+# the cached .deb installer). The runtime boot path keeps all code-server state
+# on the claude-home PVC — nothing code-server-related may remain in /tmp.
 RUN for i in $(seq 1 $RETRY_COUNT); do \
       curl -fsSL "https://code-server.dev/install.sh" | \
         SHELL=/bin/bash bash -s -- --version "$CODE_SERVER_VERSION" \
       && break || { echo "code-server install retry $i/$RETRY_COUNT, waiting ${RETRY_DELAY}s..."; sleep $RETRY_DELAY; }; \
     done; \
-    code-server --version
+    code-server --version; \
+    rm -rf /tmp/.config/code-server /tmp/.local/share/code-server /tmp/.cache/code-server
 
-# Shared launcher script (single-sourced — COPY'd from the devbox-vscode scripts dir).
-COPY images/devbox-vscode/scripts/start-code-server.sh /usr/local/bin/start-code-server.sh
-RUN chmod +x /usr/local/bin/start-code-server.sh
+# Pinned Open VSX extension set, baked at build time (no network needed at
+# start; the boot path seeds it onto the PVC extensions dir copy-if-absent).
+COPY images/devbox-claude-vscode/extensions.txt /opt/code-server/extensions.txt
+COPY images/devbox-claude-vscode/scripts/install-extensions.sh /usr/local/bin/install-code-server-extensions.sh
+RUN chmod +x /usr/local/bin/install-code-server-extensions.sh \
+    && /usr/local/bin/install-code-server-extensions.sh \
+    && rm -rf /tmp/vsix /tmp/.config/code-server /tmp/.local/share/code-server /tmp/.cache/code-server
+
+# Boot drop-ins consumed by claude-agent-boot.sh's boot.d hook (no-op in
+# devbox-claude, which ships no boot.d): start code-server, then restore
+# per-repo Claude sessions (opt-in via CLAUDE_REPO_SESSIONS).
+COPY images/devbox-claude-vscode/scripts/claude-vscode-boot.sh /etc/devbox-claude/boot.d/10-code-server.sh
+COPY images/devbox-claude-vscode/scripts/claude-repo-sessions.sh /etc/devbox-claude/boot.d/20-claude-repo-sessions.sh
+RUN chmod +x /etc/devbox-claude/boot.d/*.sh
 
 # Expose the default code-server port.
 EXPOSE 8080
