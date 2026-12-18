@@ -2,8 +2,11 @@
 # Built from repo root (after both bases):
 #   podman build -t devbox-claude-vscode -f images/devbox-claude-vscode/Containerfile .
 #
-# The devbox-claude dispatcher ENTRYPOINT + claude-agent-boot.sh contract is inherited
-# unchanged. code-server on 8080 does not collide with the controller-passed server port.
+# The devbox-claude dispatcher ENTRYPOINT + claude-agent-boot.sh contract is
+# inherited. code-server on 8080 does not collide with the controller-passed
+# server port. This derivative starts code-server from the boot path itself
+# (no Agent CR postStart hook needed) and restores per-repo Claude sessions
+# opt-in — see README.md for the env contract and Agent CR side.
 
 FROM devbox-claude
 
@@ -21,9 +24,35 @@ RUN for i in $(seq 1 $RETRY_COUNT); do \
     done; \
     code-server --version
 
-# Shared launcher script (single-sourced — COPY'd from the devbox-vscode scripts dir).
+# Pinned Open VSX extension set, baked at build time into
+# /opt/code-server/extensions (no marketplace network at agent start; the boot
+# drop-in syncs it onto the PVC extensions dir). Versions live in
+# extensions.txt — bump them there via PR.
+COPY images/devbox-claude-vscode/extensions.txt /opt/code-server/extensions.txt
+COPY images/devbox-claude-vscode/scripts/install-extensions.sh /usr/local/bin/install-code-server-extensions.sh
+RUN chmod +x /usr/local/bin/install-code-server-extensions.sh \
+    && install-code-server-extensions.sh
+
+# Shared launcher script (single-sourced — COPY'd from the devbox-vscode scripts
+# dir). Legacy postStart path, kept for parity with devbox-vscode; this image's
+# boot path does NOT use it (see vscode-boot-code-server.sh below).
 COPY images/devbox-vscode/scripts/start-code-server.sh /usr/local/bin/start-code-server.sh
 RUN chmod +x /usr/local/bin/start-code-server.sh
+
+# Purge build-time code-server state/config/installer cache the install left
+# under /tmp (root-owned dirs, a build-time config.yaml/password file, and the
+# cached .deb — runtime state lives on the claude-home PVC under /home/claude,
+# created by the boot drop-in; root-owned /tmp leftovers cause EACCES warnings
+# and image bloat).
+RUN rm -rf /tmp/.local/share/code-server /tmp/.config/code-server /tmp/.cache/code-server
+
+# Boot-path drop-ins executed by claude-agent-boot.sh through the base's
+# /etc/claude-agent-boot.d hook (no-op in devbox-claude, which ships none):
+#   60 — start code-server (password auth, trust off, state on the PVC)
+#   70 — opt-in per-repo Claude session restore (CLAUDE_REPO_SESSIONS)
+COPY images/devbox-claude-vscode/scripts/vscode-boot-code-server.sh /etc/claude-agent-boot.d/60-code-server.sh
+COPY images/devbox-claude-vscode/scripts/vscode-boot-repo-sessions.sh /etc/claude-agent-boot.d/70-repo-sessions.sh
+RUN chmod +x /etc/claude-agent-boot.d/*.sh
 
 # Expose the default code-server port.
 EXPOSE 8080

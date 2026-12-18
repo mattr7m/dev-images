@@ -100,5 +100,20 @@ else
   tmux new-session -d -s main -c /workspace 'claude --continue || claude' || true
 fi
 
+# Drop-in boot hooks: derivatives may bake executable scripts into
+# /etc/claude-agent-boot.d to extend the boot path after `main` exists
+# (e.g. devbox-claude-vscode starts code-server there). NO-OP in this base:
+# devbox-claude ships no such directory, so its behavior is unchanged.
+# A hook's output is logged and a failing hook is never fatal — the health
+# shim and the main session above are the pod's health contract.
+if [ -d /etc/claude-agent-boot.d ]; then
+  for hook in /etc/claude-agent-boot.d/*; do
+    [ -f "$hook" ] && [ -x "$hook" ] || continue
+    if ! "$hook" >>/tmp/claude-agent-boot-hooks.log 2>&1; then
+      echo "claude-agent-boot: hook ${hook} failed (non-fatal)" >>/tmp/claude-agent-boot-hooks.log
+    fi
+  done
+fi
+
 # Keep PID 1 alive on the shim; if it dies, the pod should restart.
 wait "$SHIM_PID"
