@@ -100,5 +100,24 @@ else
   tmux new-session -d -s main -c /workspace 'claude --continue || claude' || true
 fi
 
+# Optional boot drop-ins (generic extension point — NO-OP when the directory is
+# absent or empty, so devbox-claude's behavior is unchanged unless a derivative
+# installs hooks). devbox-claude-vscode uses this to start code-server and
+# restore per-repo Claude sessions without modifying this script.
+#
+# Each /etc/devbox-claude/boot.d/*.sh runs once, in the background, with this
+# script's environment (HOME=/home/claude, CLAUDE_MODE, ...). Output goes to
+# /tmp/claude-boot.d.log; a failing hook is logged and never affects the health
+# shim or the main session.
+if [ -d /etc/devbox-claude/boot.d ]; then
+  (
+    for hook in /etc/devbox-claude/boot.d/*.sh; do
+      [ -f "$hook" ] || continue
+      echo "claude-agent-boot: running drop-in $hook"
+      bash "$hook" || echo "claude-agent-boot: drop-in $hook exited non-zero (non-fatal)"
+    done
+  ) >/tmp/claude-boot.d.log 2>&1 &
+fi
+
 # Keep PID 1 alive on the shim; if it dies, the pod should restart.
 wait "$SHIM_PID"
