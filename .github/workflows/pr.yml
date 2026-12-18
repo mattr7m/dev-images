@@ -184,7 +184,7 @@ jobs:
             CLAUDE_REPO_SESSIONS=true CLAUDE_REPO_SESSIONS_MAX=2 PATH=/tmp/bin:$PATH bash /etc/devbox-claude/boot.d/20-claude-repo-sessions.sh
             sleep 1
             tmux list-windows -t main -F "#{window_name}" > /tmp/windows.txt
-            n=$(grep -cE "^(widget|gadget|gadget:feature-x)$" /tmp/windows.txt)
+            n=$(grep -cE "^(widget|gadget|gadget:feature-x)$" /tmp/windows.txt || true)
             [ "$n" -eq 2 ] || { echo "::error::cap test: expected 2 windows, got $n"; cat /tmp/windows.txt; exit 1; }
             grep -qx "gadget:feature-x" /tmp/windows.txt
             grep -qx "gadget" /tmp/windows.txt
@@ -195,7 +195,7 @@ jobs:
             tmux kill-session -t main; tmux new-session -d -s main sleep 300
             bash /etc/devbox-claude/boot.d/20-claude-repo-sessions.sh
             sleep 1
-            n=$(tmux list-windows -t main -F "#{window_name}" | grep -cE "^(widget|gadget|gadget:feature-x)$")
+            n=$(tmux list-windows -t main -F "#{window_name}" | grep -cE "^(widget|gadget|gadget:feature-x)$" || true)
             [ "$n" -eq 0 ] || { echo "::error::unset-flag test: expected 0 windows, got $n"; exit 1; }
             tmux kill-session -t main
           '
