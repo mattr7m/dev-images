@@ -62,6 +62,144 @@ jobs:
             docker rm -f smoke-$IMG
           done
 
+      # devbox-claude base boot path must be unchanged by the drop-in hook:
+      # shim answers on the controller port, `main` session exists, and the
+      # base ships NO /etc/claude-agent-boot.d (hook loop is a no-op there).
+      - name: Boot-path smoke devbox-claude (base unchanged)
+        run: |
+          set -euo pipefail
+          docker run -d --name boot-claude --user 1000 \
+            --tmpfs /home/claude:uid=1000,gid=0,mode=1777 \
+            --entrypoint /usr/local/bin/claude-agent-boot.sh \
+            localhost/devbox-claude:latest serve --port 4096 --hostname 0.0.0.0
+          ok=""
+          for i in $(seq 1 15); do
+            docker exec boot-claude curl -fsS http://127.0.0.1:4096/session/status >/dev/null && ok=1 && break || sleep 2
+          done
+          [ -n "$ok" ] || { docker logs boot-claude; exit 1; }
+          docker exec boot-claude tmux has-session -t main
+          docker exec boot-claude test ! -d /etc/claude-agent-boot.d
+          docker rm -f boot-claude
+
+      # devbox-claude-vscode starts code-server from its own boot path (no
+      # postStart hook): health shim + password-auth code-server + PVC state
+      # dirs + machine-settings mount, all from claude-agent-boot.sh.
+      - name: Boot-path smoke devbox-claude-vscode (code-server from boot)
+        run: |
+          set -euo pipefail
+          echo '{"editor.fontSize": 14}' > "$RUNNER_TEMP/machine-settings.json"
+          docker run -d --name boot-ccv --user 1000 \
+            -e PASSWORD=ci-smoke-pw \
+            --tmpfs /home/claude:uid=1000,gid=0,mode=1777 \
+            -v "$RUNNER_TEMP/machine-settings.json:/etc/code-server/machine-settings.json:ro" \
+            --entrypoint /usr/local/bin/claude-agent-boot.sh \
+            localhost/devbox-claude-vscode:latest serve --port 4096 --hostname 0.0.0.0
+          fail() { docker exec boot-ccv cat /tmp/code-server-boot.log 2>/dev/null || true; docker exec boot-ccv cat /tmp/claude-agent-boot-hooks.log 2>/dev/null || true; echo "::error::$1"; docker rm -f boot-ccv >/dev/null; exit 1; }
+          # health shim answers on the controller-passed port
+          ok=""
+          for i in $(seq 1 15); do
+            docker exec boot-ccv curl -fsS http://127.0.0.1:4096/session/status >/dev/null && ok=1 && break || sleep 2
+          done
+          [ -n "$ok" ] || fail "health shim never answered on 4096"
+          # code-server came up from the boot path: /login serves, / redirects to it
+          ok=""
+          for i in $(seq 1 30); do
+            docker exec boot-ccv curl -fsS -o /dev/null http://127.0.0.1:8080/login && ok=1 && break || sleep 2
+          done
+          [ -n "$ok" ] || fail "code-server /login never came up"
+          docker exec boot-ccv curl -s -o /dev/null -w '%{http_code} %{redirect_url}\n' http://127.0.0.1:8080/ | grep -E '^302 .*/login'
+          # authenticated workbench load: login POST -> 302, authed GET / -> 200
+          docker exec boot-ccv sh -c 'curl -s -c /tmp/jar -o /dev/null -w "%{http_code}\n" --data-urlencode "password=ci-smoke-pw" http://127.0.0.1:8080/login' | grep -q '^302'
+          docker exec boot-ccv sh -c 'curl -s -b /tmp/jar -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/' | grep -q '^200'
+          # user-data + extensions dirs exist on the PVC path (mkdir -p before
+          # start — the non-recursive-create bug that dropped built-in git)
+          docker exec boot-ccv test -d /home/claude/.local/share/code-server/extensions
+          # no failed extension scans, and built-in git is present to be scanned
+          docker exec boot-ccv sh -c '! grep -r "Unable to resolve nonexistent file" /tmp/code-server-boot.log /home/claude/.local/share/code-server/logs 2>/dev/null'
+          docker exec boot-ccv sh -c 'find /usr/lib/code-server -maxdepth 6 -type d -path "*extensions/git" | grep -q .'
+          # machine settings from the mount were applied
+          docker exec boot-ccv grep -q fontSize /home/claude/.local/share/code-server/Machine/settings.json
+          docker rm -f boot-ccv
+
+      # Without PASSWORD the boot path still must not fall back to --auth none:
+      # code-server generates a random password and / still redirects to /login.
+      - name: Auth fails closed without PASSWORD
+        run: |
+          set -euo pipefail
+          docker run -d --name ccv-nopw --user 1000 \
+            --tmpfs /home/claude:uid=1000,gid=0,mode=1777 \
+            --entrypoint /usr/local/bin/claude-agent-boot.sh \
+            localhost/devbox-claude-vscode:latest serve --port 4096 --hostname 0.0.0.0
+          ok=""
+          for i in $(seq 1 30); do
+            docker exec ccv-nopw curl -fsS -o /dev/null http://127.0.0.1:8080/login && ok=1 && break || sleep 2
+          done
+          [ -n "$ok" ] || { docker exec ccv-nopw cat /tmp/code-server-boot.log 2>/dev/null; docker rm -f ccv-nopw; exit 1; }
+          docker exec ccv-nopw curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8080/ | grep -q '^302'
+          docker rm -f ccv-nopw
+
+      # Image hygiene: no root-owned code-server state/config/.deb under /tmp,
+      # and the baked Open VSX set is present at the pinned versions.
+      - name: Image hygiene + baked extension set
+        run: |
+          set -euo pipefail
+          docker run --rm --user 0 --entrypoint sh localhost/devbox-claude-vscode:latest \
+            -c 'test -z "$(find /tmp/.local/share/code-server /tmp/.config/code-server /tmp/.cache/code-server 2>/dev/null)"'
+          docker run --rm --user 1000 --entrypoint sh localhost/devbox-claude-vscode:latest \
+            -c 'code-server --extensions-dir /opt/code-server/extensions --list-extensions --show-versions' > exts.txt
+          for want in leathong.openscad-language-support@2.0.1 anthropic.claude-code@2.1.352 wholroyd.jinja@0.0.10 tuttieee.emacs-mcx@0.111.11; do
+            grep -qxF "$want" exts.txt || { echo "::error::missing extension $want"; cat exts.txt; exit 1; }
+          done
+          # Anthropic.claude-code must be the linux-x64 build (Open VSX default
+          # is alpine-arm64): the bundled native binary's ELF e_machine == 0x3e.
+          docker run --rm --user 1000 --entrypoint sh localhost/devbox-claude-vscode:latest -c '
+            d=$(find /opt/code-server/extensions -maxdepth 1 -type d -iname "anthropic.claude-code-*" | head -1)
+            [ -n "$d" ] || { echo "claude-code extension dir not found"; exit 1; }
+            f=$(find "$d" -type f -size +5M | while read -r x; do
+                   [ "$(od -An -tx1 -N4 "$x" | tr -d " ")" = "7f454c46" ] && { echo "$x"; break; }
+                 done | head -1)
+            [ -n "$f" ] || { echo "no bundled ELF found in claude-code extension"; exit 1; }
+            m=$(od -An -tx1 -j18 -N1 "$f" | tr -d " ")
+            echo "claude-code native binary: $f e_machine=$m"
+            [ "$m" = "3e" ]'
+          # claude CLI parity with the base image
+          base_v=$(docker run --rm --entrypoint claude localhost/devbox-claude:latest --version | head -1)
+          ccv_v=$(docker run --rm --entrypoint claude localhost/devbox-claude-vscode:latest --version | head -1)
+          [ "$base_v" = "$ccv_v" ] || { echo "::error::claude mismatch: base=$base_v ccv=$ccv_v"; exit 1; }
+
+      # CLAUDE_REPO_SESSIONS restore: fixture with two clones + one worktree;
+      # windows named <repo> / <repo>:<branch>; capped by _MAX; off by default.
+      # `claude` is stubbed (sleep) so windows persist — this tests the restore
+      # logic (discovery, naming, cap, opt-in), not the Claude CLI itself.
+      - name: Repo-session restore fixture
+        run: |
+          set -euo pipefail
+          docker run -d --name ccv-sess --user 1000 \
+            --tmpfs /home/claude:uid=1000,gid=0,mode=1777 \
+            --entrypoint sleep localhost/devbox-claude-vscode:latest 600
+          docker exec ccv-sess sh -c '
+            mkdir -p /workspace/repos/acme/toolkit /workspace/repos/acme/widget "/workspace/repos/acme/widget@feature-x"
+            for d in toolkit widget "widget@feature-x"; do git -C "/workspace/repos/acme/$d" init -q; done
+            mkdir -p /tmp/stubbin
+            printf "#!/bin/sh\nexec sleep 300\n" > /tmp/stubbin/claude
+            chmod +x /tmp/stubbin/claude'
+          run_hook() {
+            docker exec ccv-sess tmux kill-server 2>/dev/null || true
+            docker exec ccv-sess tmux new-session -d -s main -c /workspace
+            docker exec -e PATH=/tmp/stubbin:/usr/local/bin:/usr/bin:/bin \
+              -e CLAUDE_REPO_SESSIONS="${1:-}" -e CLAUDE_REPO_SESSIONS_MAX="${2:-}" \
+              ccv-sess /etc/claude-agent-boot.d/70-repo-sessions.sh
+            sleep 1
+            docker exec ccv-sess tmux list-windows -t main -F '#{window_name}' | sort | tr '\n' ' '
+          }
+          got=$(run_hook true 3)
+          [ "$got" = "main toolkit widget widget:feature-x " ] || { echo "::error::cap=3 got: $got"; docker rm -f ccv-sess; exit 1; }
+          got=$(run_hook true 2)
+          [ "$(echo "$got" | wc -w)" -eq 3 ] || { echo "::error::cap=2 got: $got"; docker rm -f ccv-sess; exit 1; }
+          got=$(run_hook "" "")
+          [ "$got" = "main " ] || { echo "::error::flag unset got: $got"; docker rm -f ccv-sess; exit 1; }
+          docker rm -f ccv-sess
+
   lint:
     runs-on: ubuntu-latest
     steps:
