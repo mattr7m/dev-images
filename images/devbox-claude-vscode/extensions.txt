@@ -1,0 +1,33 @@
+# devbox-claude-vscode — pinned Open VSX extension set, installed at BUILD time
+# (see scripts/install-extensions.sh). Every agent on a given image digest gets
+# exactly this set with no network needed at start. Bump a version here (via PR)
+# to move the set; runtime-installed extensions persist separately on the
+# claude-home PVC.
+#
+# Format: publisher.name@version [openvsx-target]
+#   - the optional target column overrides the build-arch default
+#     (linux-x64 on amd64, linux-arm64 on arm64); universal extensions ship
+#     without one.
+#
+# code-server 4.102.0 is built on VS Code 1.102.0; every pin below meets its
+# engine requirement. Open VSX only — Microsoft-marketplace-only extensions
+# are unavailable.
+
+# OpenSCAD language support; bundles its own linux language server
+# (server/openscad-lsp-linux). Preview/export call the `openscad` binary, which
+# this image does not ship (rendering is openscad-mcp's job) — leave
+# scad-lsp.launchPath unset.
+Leathong.openscad-language-support@2.0.1
+
+# Claude Code IDE extension. Platform-specific: the installer resolves the
+# linux-x64 build (Open VSX's default build is alpine-arm64). Bundles its own
+# Claude Code CLI (newer than the image's CLAUDE_CODE_VERSION); picks up the
+# agent's /home/claude/.claude login and /etc/claude-code managed settings.
+# Updates often — bump deliberately (see claude-code-version-currency.md).
+Anthropic.claude-code@2.1.352
+
+# Jinja template syntax
+wholroyd.jinja@0.0.10
+
+# Emacs keybindings for every user of the image (operator choice).
+tuttieee.emacs-mcx@0.111.11
