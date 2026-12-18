@@ -45,22 +45,160 @@ jobs:
           df -h / | tail -1
       - name: Build devbox + devbox-claude + devbox-vscode + devbox-claude-vscode (no push)
         run: make build-devbox build-devbox-claude build-devbox-vscode build-devbox-claude-vscode CONTAINER_TOOL=docker
-      - name: Smoke test devbox-vscode + devbox-claude-vscode
+      - name: Smoke test devbox-vscode (shared launcher unchanged)
         run: |
           set -euo pipefail
-          for IMG in devbox-vscode devbox-claude-vscode; do
-            echo "== smoke: $IMG =="
-            docker run --rm --user 1000 --entrypoint code-server localhost/$IMG:latest --version
-            docker run -d --name smoke-$IMG --user 1000 --entrypoint sleep localhost/$IMG:latest 600
-            docker exec smoke-$IMG start-code-server.sh
-            ok=""
-            for i in $(seq 1 15); do
-              docker exec smoke-$IMG curl -fsS http://127.0.0.1:8080/healthz && ok=1 && break || sleep 2
-            done
-            [ -n "$ok" ] || { echo "::error::$IMG healthz never came up"; exit 1; }
-            docker exec smoke-$IMG start-code-server.sh | grep -q "already running"
-            docker rm -f smoke-$IMG
+          IMG=devbox-vscode
+          docker run --rm --user 1000 --entrypoint code-server localhost/$IMG:latest --version
+          docker run -d --name smoke-$IMG --user 1000 --entrypoint sleep localhost/$IMG:latest 600
+          docker exec smoke-$IMG start-code-server.sh
+          ok=""
+          for i in $(seq 1 15); do
+            docker exec smoke-$IMG curl -fsS http://127.0.0.1:8080/healthz && ok=1 && break || sleep 2
           done
+          [ -n "$ok" ] || { echo "::error::$IMG healthz never came up"; exit 1; }
+          docker exec smoke-$IMG start-code-server.sh | grep -q "already running"
+          docker rm -f smoke-$IMG
+
+      - name: Smoke test devbox-claude-vscode boot path
+        run: |
+          set -euo pipefail
+          IMG=devbox-claude-vscode
+
+          # devbox-claude behavior unchanged: the base ships no boot.d drop-ins,
+          # so claude-agent-boot.sh's new hook is a no-op there.
+          docker run --rm --entrypoint bash localhost/devbox-claude:latest \
+            -c '! test -d /etc/devbox-claude/boot.d'
+
+          # No root-owned code-server state/config/.deb cache baked under /tmp.
+          docker run --rm --entrypoint bash localhost/$IMG:latest -c \
+            '! ls -d /tmp/.config/code-server /tmp/.local/share/code-server /tmp/.cache/code-server 2>/dev/null | grep .'
+
+          # Full boot path: claude-agent-boot.sh (health shim on the passed port)
+          # + boot.d drop-ins. tmpfs at /home/claude simulates the claude-home PVC;
+          # the mounted file stands in for the Agent CR machine-settings ConfigMap.
+          echo '{"editor.tabSize": 2}' > machine-settings.json
+          docker run -d --name smoke-$IMG --user 1000 \
+            --mount type=tmpfs,destination=/home/claude,tmpfs-mode=1777 \
+            -v "$PWD/machine-settings.json:/etc/code-server/machine-settings.json:ro" \
+            -e PASSWORD=smoketest \
+            --entrypoint /usr/local/bin/claude-agent-boot.sh \
+            localhost/$IMG:latest serve --port 9001 --hostname 0.0.0.0
+
+          # The health shim answers on the controller-passed server port.
+          ok=""
+          for i in $(seq 1 15); do
+            docker exec smoke-$IMG curl -fsS http://127.0.0.1:9001/session/status >/dev/null && ok=1 && break || sleep 2
+          done
+          [ -n "$ok" ] || { docker logs smoke-$IMG; docker exec smoke-$IMG cat /tmp/claude-boot.d.log 2>/dev/null; exit 1; }
+
+          # PASSWORD set: / -> 302 to /login, /login -> 200.
+          ok=""
+          for i in $(seq 1 30); do
+            [ "$(docker exec smoke-$IMG curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)" = "302" ] && ok=1 && break || sleep 2
+          done
+          [ -n "$ok" ] || { docker exec smoke-$IMG cat /tmp/code-server.log; exit 1; }
+          docker exec smoke-$IMG curl -s -o /dev/null -w '%{redirect_url}\n' http://127.0.0.1:8080/ | grep -q '/login'
+          docker exec smoke-$IMG curl -fsS http://127.0.0.1:8080/login | grep -qi 'password'
+
+          # Authenticated workbench load: login POST -> session cookie -> 200.
+          docker exec smoke-$IMG bash -c \
+            'curl -s -c /tmp/jar -d "password=smoketest" -o /dev/null http://127.0.0.1:8080/login && curl -s -b /tmp/jar -L -o /dev/null -w "%{http_code}\n" http://127.0.0.1:8080/ | grep -q 200'
+
+          # User data + extensions under /home/claude/.local/share/code-server (PVC),
+          # and the mounted machine-settings file applied as Machine settings.
+          docker exec smoke-$IMG test -d /home/claude/.local/share/code-server/data
+          docker exec smoke-$IMG test -d /home/claude/.local/share/code-server/extensions
+          docker exec smoke-$IMG grep -q '"editor.tabSize"' /home/claude/.local/share/code-server/data/Machine/settings.json
+
+          # remoteagent.log: no failed extension scans (the 0.2.1 "no git" bug)...
+          docker exec smoke-$IMG bash -c \
+            '! grep -r "Unable to resolve nonexistent file" /home/claude/.local/share/code-server/data/logs/ 2>/dev/null'
+          # ...and the built-in git extension is present for the remote scan.
+          docker exec smoke-$IMG bash -c \
+            'find /usr/lib/code-server -maxdepth 4 -type d -path "*/extensions/git" | grep -q .'
+
+          # All four pinned extensions listed at their pinned versions.
+          docker exec smoke-$IMG code-server --list-extensions --show-versions \
+            --extensions-dir /home/claude/.local/share/code-server/extensions > exts.txt
+          while IFS= read -r line || [ -n "$line" ]; do
+            line="${line%%#*}"; line="${line//[[:space:]]/}"; [ -n "$line" ] || continue
+            grep -qix -- "$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')" exts.txt \
+              || { echo "::error::missing extension $line"; cat exts.txt; exit 1; }
+          done < images/devbox-claude-vscode/extensions.txt
+
+          # Anthropic.claude-code is the linux-x64 build (ELF e_machine == 0x3e).
+          docker exec smoke-$IMG bash -c \
+            'dd if=$(echo /home/claude/.local/share/code-server/extensions/anthropic.claude-code-*/resources/native-binary/claude) bs=1 skip=18 count=1 2>/dev/null | od -An -tx1 | grep -q 3e'
+
+          # claude CLI matches the base image.
+          docker run --rm --entrypoint claude localhost/devbox-claude:latest --version > base-ver.txt
+          docker run --rm --entrypoint claude localhost/$IMG:latest --version > deriv-ver.txt
+          cmp base-ver.txt deriv-ver.txt
+          docker rm -f smoke-$IMG
+
+      - name: Smoke test devbox-claude-vscode auth fallback + repo-session restore
+        run: |
+          set -euo pipefail
+          IMG=devbox-claude-vscode
+
+          # Without PASSWORD: still not --auth none — / redirects to /login
+          # (code-server generates a random password; fails closed).
+          docker run -d --name smoke-$IMG-noauth --user 1000 \
+            --mount type=tmpfs,destination=/home/claude,tmpfs-mode=1777 \
+            --entrypoint bash localhost/$IMG:latest -c 'bash /etc/devbox-claude/boot.d/10-code-server.sh; sleep 600'
+          ok=""
+          for i in $(seq 1 30); do
+            [ "$(docker exec smoke-$IMG-noauth curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:8080/)" = "302" ] && ok=1 && break || sleep 2
+          done
+          [ -n "$ok" ] || { docker exec smoke-$IMG-noauth cat /tmp/code-server.log; exit 1; }
+          docker rm -f smoke-$IMG-noauth
+
+          # Repo-session fixture: two clones + one worktree. A stub `claude` on
+          # PATH keeps the windows open deterministically.
+          docker run -d --name smoke-$IMG-repos --user 1000 \
+            --mount type=tmpfs,destination=/home/claude,tmpfs-mode=1777 \
+            -e CLAUDE_REPO_SESSIONS=true -e CLAUDE_REPO_SESSIONS_MAX=3 \
+            --entrypoint sleep localhost/$IMG:latest 600
+          docker exec smoke-$IMG-repos bash -c '
+            set -e
+            mkdir -p /tmp/bin /workspace/repos/acme/widget /workspace/repos/beta/gadget "/workspace/repos/beta/gadget@feature-x"
+            printf "#!/bin/sh\nsleep 300\n" > /tmp/bin/claude; chmod +x /tmp/bin/claude
+            touch /workspace/repos/acme/widget/.git /workspace/repos/beta/gadget/.git "/workspace/repos/beta/gadget@feature-x/.git"
+            touch -d "3 days ago" /workspace/repos/acme/widget
+            touch -d "2 days ago" /workspace/repos/beta/gadget
+            touch -d "1 day ago" "/workspace/repos/beta/gadget@feature-x"
+            tmux new-session -d -s main sleep 300
+            PATH=/tmp/bin:$PATH bash /etc/devbox-claude/boot.d/20-claude-repo-sessions.sh
+            sleep 1
+            tmux list-windows -t main -F "#{window_name}" | tee /tmp/windows.txt
+            grep -qx "widget" /tmp/windows.txt
+            grep -qx "gadget" /tmp/windows.txt
+            grep -qx "gadget:feature-x" /tmp/windows.txt
+          '
+          # Cap: MAX=2 opens only the two most-recently-used trees.
+          docker exec smoke-$IMG-repos bash -c '
+            set -e
+            tmux kill-session -t main; tmux new-session -d -s main sleep 300
+            CLAUDE_REPO_SESSIONS_MAX=2 PATH=/tmp/bin:$PATH bash /etc/devbox-claude/boot.d/20-claude-repo-sessions.sh
+            sleep 1
+            tmux list-windows -t main -F "#{window_name}" > /tmp/windows.txt
+            n=$(grep -cE "^(widget|gadget|gadget:feature-x)$" /tmp/windows.txt)
+            [ "$n" -eq 2 ] || { echo "::error::cap test: expected 2 windows, got $n"; cat /tmp/windows.txt; exit 1; }
+            grep -qx "gadget:feature-x" /tmp/windows.txt
+            grep -qx "gadget" /tmp/windows.txt
+          '
+          # Flag unset: no windows.
+          docker exec smoke-$IMG-repos bash -c '
+            set -e
+            tmux kill-session -t main; tmux new-session -d -s main sleep 300
+            bash /etc/devbox-claude/boot.d/20-claude-repo-sessions.sh
+            sleep 1
+            n=$(tmux list-windows -t main -F "#{window_name}" | grep -cE "^(widget|gadget|gadget:feature-x)$")
+            [ "$n" -eq 0 ] || { echo "::error::unset-flag test: expected 0 windows, got $n"; exit 1; }
+            tmux kill-session -t main
+          '
+          docker rm -f smoke-$IMG-repos
 
   lint:
     runs-on: ubuntu-latest
