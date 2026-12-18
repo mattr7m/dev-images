@@ -1,0 +1,21 @@
+# Pinned Open VSX extension set for devbox-claude-vscode — installed at BUILD
+# time into /opt/code-server/extensions (see scripts/install-extensions.sh) and
+# seeded onto the PVC extensions dir at boot. Every agent on a given image
+# digest gets exactly this set, with no network needed at start. Extensions a
+# user installs at runtime persist on the PVC alongside these.
+#
+# Format: publisher.name@version (one per line; '#' comments and blanks ignored).
+# Platform-specific extensions are fetched for the build platform's Open VSX
+# target (linux-x64 / linux-arm64), not the API default build.
+#
+# Open VSX only (not the Microsoft marketplace) — some Microsoft-only
+# extensions are unavailable here. Add more by PR; bump versions deliberately
+# (Anthropic.claude-code bundles its own Claude Code CLI — see
+# dev-images-agent tasks/claude-code-version-currency.md).
+#
+# Initial set (operator, 2026-12-18; verified on Open VSX against code-server
+# 4.102.0 / VS Code 1.102.0 engine requirements):
+Leathong.openscad-language-support@2.0.1
+Anthropic.claude-code@2.1.352
+wholroyd.jinja@0.0.10
+tuttieee.emacs-mcx@0.111.11
