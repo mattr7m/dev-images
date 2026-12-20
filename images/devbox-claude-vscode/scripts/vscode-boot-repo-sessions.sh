@@ -3,10 +3,15 @@
 # claude-agent-boot.sh via /etc/claude-agent-boot.d after `main` exists.
 #
 # Opt-in per-repo Claude session restore: opens ONE tmux window per git
-# working tree under /workspace/repos, each running `claude --continue ||
-# claude` with cwd = that tree. Covers clones at <owner>/<repo> and worktrees
-# at <owner>/<repo>@<branch>; window names follow the kube-open-code-agent
-# README's claude_in convention: <repo> / <repo>:<branch>.
+# working tree under /workspace/repos, each running `claude --resume <id> ||
+# claude --session-id <id>` with cwd = that tree, where <id> is a FIXED
+# per-tree session ID (uuid5 of the tree path) — never "the most recent
+# conversation in this directory", which may belong to another process (e.g.
+# the VS Code extension) and would then be adopted by two writers at once.
+# Covers clones at <owner>/<repo> and worktrees at <owner>/<repo>@<branch>;
+# window names follow the kube-open-code-agent README's claude_in convention:
+# <repo> / <repo>:<branch>. Idempotent: a tree that already has a window (by
+# name or directory) is skipped, so re-running the hook adds nothing.
 #
 # Env: CLAUDE_REPO_SESSIONS=true enables (default off — agents that don't set
 # it get no extra Claude processes). CLAUDE_REPO_SESSIONS_MAX caps the count
@@ -40,7 +45,17 @@ for tree in "${trees[@]}"; do
   base=$(basename "$tree")
   name="${base%%@*}"
   [ "$base" = "$name" ] || name="${name}:${base#*@}"
+  # already open (e.g. hooks re-run)? match by name or pane directory, as claude_in does
+  if tmux list-windows -t main -F '#{window_name}|#{pane_current_path}' \
+       | awk -F'|' -v w="$name" -v d="$tree" '$1==w || $2==d {f=1} END {exit !f}'; then
+    continue
+  fi
+  # Fixed per-tree session ID: MUST stay identical to the kube-open-code-agent README's
+  # claude_in derivation, so a restored window resumes the conversation claude_in started,
+  # never "the most recent conversation in this directory" (which may be the VS Code
+  # extension's).
+  id=$(python3 -c 'import sys,uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "claude-tmux:" + sys.argv[1]))' "$tree")
   # -t "main:" — the trailing colon forces SESSION interpretation; a bare
   # `main` also matches a window *named* main and then collides on its index.
-  tmux new-window -d -t "main:" -c "$tree" -n "$name" 'claude --continue || claude' || true
+  tmux new-window -d -t "main:" -c "$tree" -n "$name" "claude --resume $id || claude --session-id $id" || true
 done

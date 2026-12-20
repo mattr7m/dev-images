@@ -93,26 +93,37 @@ SHIM_PID=$!
 #   - headless: launch `claude --dangerously-skip-permissions` — for unattended
 #     runs (skips permission prompts AND the trust dialog; permitted because the
 #     image runs non-root). Always a fresh session; never resumes. No human ever
-#     attaches.
+#     attaches. Headless ignores CLAUDE_MAIN_SESSION: there `main` IS the work
+#     session.
+#
+# CLAUDE_MAIN_SESSION (default true) selects what runs inside `main` in
+# interactive mode. `false` keeps the `main` session (it is the attach point,
+# and per-repo window restore adds its windows there) but runs a plain shell
+# in it instead of Claude — for repo-centric agents whose Claude sessions live
+# in per-repo windows, saving an idle Claude process (several hundred MB) in
+# the pod. Default `true` is the unchanged base behaviour for every persona
+# agent.
 if [ "${CLAUDE_MODE:-interactive}" = "headless" ]; then
   tmux new-session -d -s main -c /workspace 'claude --dangerously-skip-permissions' || true
+elif [ "${CLAUDE_MAIN_SESSION:-true}" = "false" ]; then
+  # Repo-centric agents: the Claude sessions live in per-repo windows; keep `main` as a
+  # plain shell at /workspace (cloning, housekeeping) without an idle Claude process.
+  tmux new-session -d -s main -n main -c /workspace || true
 else
   tmux new-session -d -s main -c /workspace 'claude --continue || claude' || true
 fi
 
-# Drop-in boot hooks: derivatives may bake executable scripts into
-# /etc/claude-agent-boot.d to extend the boot path after `main` exists
-# (e.g. devbox-claude-vscode starts code-server there). NO-OP in this base:
-# devbox-claude ships no such directory, so its behavior is unchanged.
-# A hook's output is logged and a failing hook is never fatal — the health
-# shim and the main session above are the pod's health contract.
+# Drop-in boot hooks (derivatives bake executables into /etc/claude-agent-boot.d).
+# Run in the BACKGROUND, in order, after `main` exists: a slow or hung hook must never
+# delay the rest of this script, the health shim or the main session (the pod's health
+# contract). NO-OP in the base image, which ships no such directory.
 if [ -d /etc/claude-agent-boot.d ]; then
-  for hook in /etc/claude-agent-boot.d/*; do
-    [ -f "$hook" ] && [ -x "$hook" ] || continue
-    if ! "$hook" >>/tmp/claude-agent-boot-hooks.log 2>&1; then
-      echo "claude-agent-boot: hook ${hook} failed (non-fatal)" >>/tmp/claude-agent-boot-hooks.log
-    fi
-  done
+  (
+    for hook in /etc/claude-agent-boot.d/*; do
+      [ -f "$hook" ] && [ -x "$hook" ] || continue
+      "$hook" || echo "claude-agent-boot: hook ${hook} failed (non-fatal)"
+    done
+  ) >>/tmp/claude-agent-boot-hooks.log 2>&1 &
 fi
 
 # Keep PID 1 alive on the shim; if it dies, the pod should restart.

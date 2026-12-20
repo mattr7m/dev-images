@@ -24,10 +24,11 @@ RUN for i in $(seq 1 $RETRY_COUNT); do \
     done; \
     code-server --version
 
-# Pinned Open VSX extension set, baked at build time into
-# /opt/code-server/extensions (no marketplace network at agent start; the boot
-# drop-in syncs it onto the PVC extensions dir). Versions live in
-# extensions.txt — bump them there via PR.
+# Pinned Open VSX extension set, baked at build time as verified VSIX files in
+# /opt/code-server/vsix with an id@version manifest /opt/code-server/baked.txt
+# (no marketplace network at agent start; the boot drop-in seeds the PVC from
+# these through code-server's own installer, once per PVC by id@version).
+# Versions live in extensions.txt — bump them there via PR.
 COPY images/devbox-claude-vscode/extensions.txt /opt/code-server/extensions.txt
 COPY images/devbox-claude-vscode/scripts/install-extensions.sh /usr/local/bin/install-code-server-extensions.sh
 RUN chmod +x /usr/local/bin/install-code-server-extensions.sh \
