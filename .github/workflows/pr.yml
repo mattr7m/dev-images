@@ -63,8 +63,10 @@ jobs:
           done
 
       # devbox-claude base boot path must be unchanged by the drop-in hook:
-      # shim answers on the controller port, `main` session exists, and the
-      # base ships NO /etc/claude-agent-boot.d (hook loop is a no-op there).
+      # shim answers on the controller port, `main` session exists and runs
+      # Claude by default (CLAUDE_MAIN_SESSION unset), and the base ships NO
+      # /etc/claude-agent-boot.d (hook loop is a no-op there).
+      # (No procps in the image -> process checks scan /proc/*/cmdline.)
       - name: Boot-path smoke devbox-claude (base unchanged)
         run: |
           set -euo pipefail
@@ -78,6 +80,14 @@ jobs:
           done
           [ -n "$ok" ] || { docker logs boot-claude; exit 1; }
           docker exec boot-claude tmux has-session -t main
+          # `main` runs Claude by default: the window command is
+          # `claude --continue || claude`, so some process's cmdline starts
+          # with `claude` (retry loop: the node CLI takes a moment to exec).
+          ok=""
+          for i in $(seq 1 15); do
+            docker exec boot-claude sh -c 'for p in /proc/[0-9]*/cmdline; do tr "\0" " " < "$p" 2>/dev/null; echo; done | grep -qE "^claude( |$)"' && ok=1 && break || sleep 2
+          done
+          [ -n "$ok" ] || { docker exec boot-claude sh -c 'for p in /proc/[0-9]*/cmdline; do tr "\0" " " < "$p" 2>/dev/null; echo; done' | grep -v '^$'; echo "::error::no claude process in main with default CLAUDE_MAIN_SESSION"; docker rm -f boot-claude; exit 1; }
           docker exec boot-claude test ! -d /etc/claude-agent-boot.d
           docker rm -f boot-claude
 
@@ -122,6 +132,63 @@ jobs:
           docker exec boot-ccv grep -q fontSize /home/claude/.local/share/code-server/Machine/settings.json
           docker rm -f boot-ccv
 
+      # CLAUDE_MAIN_SESSION=false: `main` stays (attach point for per-repo
+      # windows) but runs a plain shell — no claude process anywhere — and
+      # code-server still comes up from the boot path.
+      - name: CLAUDE_MAIN_SESSION=false runs a shell in main
+        run: |
+          set -euo pipefail
+          docker run -d --name boot-off --user 1000 \
+            -e PASSWORD=ci-smoke-pw -e CLAUDE_MAIN_SESSION=false \
+            --tmpfs /home/claude:uid=1000,gid=0,mode=1777 \
+            --entrypoint /usr/local/bin/claude-agent-boot.sh \
+            localhost/devbox-claude-vscode:latest serve --port 4096 --hostname 0.0.0.0
+          fail() { docker exec boot-off cat /tmp/code-server-boot.log 2>/dev/null || true; echo "::error::$1"; docker rm -f boot-off >/dev/null; exit 1; }
+          ok=""
+          for i in $(seq 1 15); do
+            docker exec boot-off curl -fsS http://127.0.0.1:4096/session/status >/dev/null && ok=1 && break || sleep 2
+          done
+          [ -n "$ok" ] || fail "health shim never answered on 4096"
+          docker exec boot-off tmux has-session -t main || fail "main session missing"
+          # no claude process anywhere (main is a plain shell)
+          if docker exec boot-off sh -c 'for p in /proc/[0-9]*/cmdline; do tr "\0" " " < "$p" 2>/dev/null; echo; done | grep -E "^claude( |$)"'; then
+            fail "claude process running with CLAUDE_MAIN_SESSION=false"
+          fi
+          # code-server still comes up
+          ok=""
+          for i in $(seq 1 30); do
+            docker exec boot-off curl -fsS -o /dev/null http://127.0.0.1:8080/login && ok=1 && break || sleep 2
+          done
+          [ -n "$ok" ] || fail "code-server /login never came up"
+          docker rm -f boot-off
+
+      # Boot hooks run in the BACKGROUND: a slow drop-in (sleep 120, mounted
+      # in as 05-slow.sh) must not delay the health contract — shim + `main`
+      # answer within the usual 30 s while the slow hook is still running.
+      - name: Boot hooks run in the background
+        run: |
+          set -euo pipefail
+          printf '#!/bin/sh\nsleep 120\n' > "$RUNNER_TEMP/05-slow.sh"
+          chmod 755 "$RUNNER_TEMP/05-slow.sh"
+          docker run -d --name boot-slow --user 1000 \
+            -e PASSWORD=ci-smoke-pw \
+            --tmpfs /home/claude:uid=1000,gid=0,mode=1777 \
+            -v "$RUNNER_TEMP/05-slow.sh:/etc/claude-agent-boot.d/05-slow.sh:ro" \
+            --entrypoint /usr/local/bin/claude-agent-boot.sh \
+            localhost/devbox-claude-vscode:latest serve --port 4096 --hostname 0.0.0.0
+          fail() { docker exec boot-slow cat /tmp/claude-agent-boot-hooks.log 2>/dev/null || true; echo "::error::$1"; docker rm -f boot-slow >/dev/null; exit 1; }
+          ok=""
+          for i in $(seq 1 15); do
+            docker exec boot-slow curl -fsS http://127.0.0.1:4096/session/status >/dev/null && ok=1 && break || sleep 2
+          done
+          [ -n "$ok" ] || fail "health shim never answered on 4096 with a slow hook mounted"
+          docker exec boot-slow tmux has-session -t main || fail "main session missing with a slow hook"
+          # the slow hook is still running — the checks above did not wait for it
+          # ([.] so this scan's own cmdline can't self-match)
+          docker exec boot-slow sh -c 'for p in /proc/[0-9]*/cmdline; do tr "\0" " " < "$p" 2>/dev/null; echo; done | grep -q "05-slow[.]sh"' \
+            || fail "slow hook not running while boot completed"
+          docker rm -f boot-slow
+
       # Without PASSWORD the boot path still must not fall back to --auth none:
       # code-server generates a random password and / still redirects to /login.
       - name: Auth fails closed without PASSWORD
@@ -140,21 +207,27 @@ jobs:
           docker rm -f ccv-nopw
 
       # Image hygiene: no root-owned code-server state/config/.deb under /tmp,
-      # and the baked Open VSX set is present at the pinned versions.
+      # the baked VSIX manifest lists the four pins with every VSIX present,
+      # and neither the old /opt/code-server/extensions folder nor the
+      # build-time /tmp/ext-validate dir is left in the image.
       - name: Image hygiene + baked extension set
         run: |
           set -euo pipefail
           docker run --rm --user 0 --entrypoint sh localhost/devbox-claude-vscode:latest \
             -c 'test -z "$(find /tmp/.local/share/code-server /tmp/.config/code-server /tmp/.cache/code-server 2>/dev/null)"'
-          docker run --rm --user 1000 --entrypoint sh localhost/devbox-claude-vscode:latest \
-            -c 'code-server --extensions-dir /opt/code-server/extensions --list-extensions --show-versions' > exts.txt
-          for want in leathong.openscad-language-support@2.0.1 anthropic.claude-code@2.1.352 wholroyd.jinja@0.0.10 tuttieee.emacs-mcx@0.111.11; do
-            grep -qxF "$want" exts.txt || { echo "::error::missing extension $want"; cat exts.txt; exit 1; }
-          done
-          # Anthropic.claude-code must be the linux-x64 build (Open VSX default
-          # is alpine-arm64): the bundled native binary's ELF e_machine == 0x3e.
           docker run --rm --user 1000 --entrypoint sh localhost/devbox-claude-vscode:latest -c '
-            d=$(find /opt/code-server/extensions -maxdepth 1 -type d -iname "anthropic.claude-code-*" | head -1)
+            test ! -e /opt/code-server/extensions || { echo "leftover /opt/code-server/extensions in image"; exit 1; }
+            test ! -e /tmp/ext-validate || { echo "leftover /tmp/ext-validate in image"; exit 1; }
+            for want in leathong.openscad-language-support@2.0.1 anthropic.claude-code@2.1.352 wholroyd.jinja@0.0.10 tuttieee.emacs-mcx@0.111.11; do
+              line=$(grep "^${want} " /opt/code-server/baked.txt) || { echo "missing $want in baked.txt"; cat /opt/code-server/baked.txt; exit 1; }
+              test -f "${line#* }" || { echo "VSIX missing: ${line#* }"; exit 1; }
+            done'
+          # Anthropic.claude-code must be the linux-x64 build (Open VSX default
+          # is alpine-arm64): install the kept VSIX into a throwaway dir and
+          # check the bundled native binary's ELF e_machine == 0x3e.
+          docker run --rm --user 1000 --entrypoint sh localhost/devbox-claude-vscode:latest -c '
+            code-server --extensions-dir /tmp/ext-check --install-extension /opt/code-server/vsix/anthropic.claude-code@2.1.352.vsix >/dev/null
+            d=$(find /tmp/ext-check -maxdepth 1 -type d -iname "anthropic.claude-code-*" | head -1)
             [ -n "$d" ] || { echo "claude-code extension dir not found"; exit 1; }
             f=$(find "$d" -type f -size +5M | while read -r x; do
                    [ "$(od -An -tx1 -N4 "$x" | tr -d " ")" = "7f454c46" ] && { echo "$x"; break; }
@@ -168,10 +241,53 @@ jobs:
           ccv_v=$(docker run --rm --entrypoint claude localhost/devbox-claude-vscode:latest --version | head -1)
           [ "$base_v" = "$ccv_v" ] || { echo "::error::claude mismatch: base=$base_v ccv=$ccv_v"; exit 1; }
 
+      # Baked-extension seeding through code-server's own installer: the first
+      # hook run seeds all four pins, each id in exactly ONE folder (registered
+      # in extensions.json); an uninstall survives a restart (seeded-once-per-PVC
+      # ledger); a leftover unregistered folder is reported, not reinstalled.
+      - name: Baked-extension seeding (once per PVC, uninstalls stick)
+        run: |
+          set -euo pipefail
+          docker run -d --name ccv-seed --user 1000 \
+            -e PASSWORD=ci-smoke-pw \
+            --tmpfs /home/claude:uid=1000,gid=0,mode=1777 \
+            --entrypoint sleep localhost/devbox-claude-vscode:latest 600
+          DATA=/home/claude/.local/share/code-server
+          EXT="$DATA/extensions"
+          fail() { docker exec ccv-seed cat /tmp/code-server-boot.log 2>/dev/null || true; echo "::error::$1"; docker rm -f ccv-seed >/dev/null; exit 1; }
+          list_exts() { docker exec ccv-seed code-server --extensions-dir "$EXT" --list-extensions --show-versions; }
+          # no procps in the image: kill code-server by scanning /proc ([.] avoids self-match)
+          kill_cs() { docker exec ccv-seed sh -c 'for p in /proc/[0-9]*; do tr "\0" " " < "$p/cmdline" 2>/dev/null | grep -q "code-serv[e]r" && kill "${p#/proc/}" 2>/dev/null; done; true'; sleep 2; }
+          # first hook run seeds the whole baked set
+          docker exec ccv-seed /etc/claude-agent-boot.d/60-code-server.sh
+          exts=$(list_exts)
+          for want in leathong.openscad-language-support@2.0.1 anthropic.claude-code@2.1.352 wholroyd.jinja@0.0.10 tuttieee.emacs-mcx@0.111.11; do
+            printf '%s\n' "$exts" | grep -qxF "$want" || fail "$want not seeded (got: $exts)"
+          done
+          # each id lands in exactly one folder — no -linux-x64/-universal duplicates
+          docker exec ccv-seed sh -c 'cd '"$EXT"' && for id in leathong.openscad-language-support anthropic.claude-code wholroyd.jinja tuttieee.emacs-mcx; do n=$(ls -d "$id"-*/ 2>/dev/null | wc -l); [ "$n" -eq 1 ] || { echo "id $id in $n folders:"; ls -d "$id"-*/; exit 1; }; done' \
+            || fail "a baked id landed in multiple folders"
+          # uninstall one, restart via the hook: the seeded-once ledger keeps it gone
+          docker exec ccv-seed code-server --extensions-dir "$EXT" --user-data-dir "$DATA" --uninstall-extension wholroyd.jinja
+          kill_cs
+          docker exec ccv-seed /etc/claude-agent-boot.d/60-code-server.sh
+          if list_exts | grep -qi wholroyd; then fail "wholroyd.jinja was re-seeded after uninstall"; fi
+          # an unregistered leftover folder (old cp -rn seeding) is reported, not reinstalled
+          docker exec ccv-seed sh -c 'cd '"$EXT"' && cp -r tuttieee.emacs-mcx-0.111.11 tuttieee.emacs-mcx-0.111.11-universal'
+          kill_cs
+          docker exec ccv-seed /etc/claude-agent-boot.d/60-code-server.sh
+          docker exec ccv-seed grep -qF 'unregistered extension folder: tuttieee.emacs-mcx-0.111.11-universal' /tmp/code-server-boot.log \
+            || fail "unregistered leftover folder not reported"
+          [ "$(list_exts | grep -ci '^tuttieee.emacs-mcx@')" -eq 1 ] || fail "emacs-mcx was installed a second time"
+          docker rm -f ccv-seed
+
       # CLAUDE_REPO_SESSIONS restore: fixture with two clones + one worktree;
-      # windows named <repo> / <repo>:<branch>; capped by _MAX; off by default.
-      # `claude` is stubbed (sleep) so windows persist — this tests the restore
-      # logic (discovery, naming, cap, opt-in), not the Claude CLI itself.
+      # windows named <repo> / <repo>:<branch>; capped by _MAX; off by default;
+      # each window launched with the FIXED per-tree session ID (uuid5) — never
+      # --continue; re-running the hook is idempotent.
+      # `claude` is stubbed (records its args, then sleeps) so windows persist —
+      # this tests the restore logic (discovery, naming, cap, opt-in, session
+      # IDs), not the Claude CLI itself.
       - name: Repo-session restore fixture
         run: |
           set -euo pipefail
@@ -182,7 +298,7 @@ jobs:
             mkdir -p /workspace/repos/acme/toolkit /workspace/repos/acme/widget "/workspace/repos/acme/widget@feature-x"
             for d in toolkit widget "widget@feature-x"; do git -C "/workspace/repos/acme/$d" init -q; done
             mkdir -p /tmp/stubbin
-            printf "#!/bin/sh\nexec sleep 300\n" > /tmp/stubbin/claude
+            printf "#!/bin/sh\nprintf \"%%s\\\\n\" \"\$*\" >> /tmp/claude-args\nexec sleep 300\n" > /tmp/stubbin/claude
             chmod +x /tmp/stubbin/claude'
           run_hook() {
             docker exec ccv-sess tmux kill-server 2>/dev/null || true
@@ -197,6 +313,21 @@ jobs:
           }
           got=$(run_hook true 3)
           [ "$got" = "main toolkit widget widget:feature-x " ] || { echo "::error::cap=3 got: $got"; docker rm -f ccv-sess; exit 1; }
+          # fixed per-tree session ID: same derivation as claude_in —
+          # uuid5(NAMESPACE_URL, "claude-tmux:" + tree)
+          want_id=$(python3 -c 'import sys,uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "claude-tmux:" + sys.argv[1]))' /workspace/repos/acme/toolkit)
+          docker exec ccv-sess grep -qF -- "--resume $want_id" /tmp/claude-args \
+            || { echo "::error::no --resume $want_id in claude args"; docker exec ccv-sess cat /tmp/claude-args; docker rm -f ccv-sess; exit 1; }
+          # --continue must never appear: it adopts another process's conversation
+          docker exec ccv-sess sh -c '! grep -q -- --continue /tmp/claude-args' \
+            || { echo "::error::--continue used in restore"; docker exec ccv-sess cat /tmp/claude-args; docker rm -f ccv-sess; exit 1; }
+          # idempotent: re-running the hook without kill-server adds no windows
+          docker exec -e PATH=/tmp/stubbin:/usr/local/bin:/usr/bin:/bin \
+            -e CLAUDE_REPO_SESSIONS=true -e CLAUDE_REPO_SESSIONS_MAX=3 \
+            ccv-sess /etc/claude-agent-boot.d/70-repo-sessions.sh
+          sleep 1
+          again=$(docker exec ccv-sess tmux list-windows -t main -F '#{window_name}' | sort | tr '\n' ' ')
+          [ "$again" = "$got" ] || { echo "::error::hook re-run added windows: $again (was $got)"; docker rm -f ccv-sess; exit 1; }
           got=$(run_hook true 2)
           [ "$(echo "$got" | wc -w)" -eq 3 ] || { echo "::error::cap=2 got: $got"; docker rm -f ccv-sess; exit 1; }
           got=$(run_hook "" "")
