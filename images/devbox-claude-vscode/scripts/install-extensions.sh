@@ -2,10 +2,14 @@
 # install-extensions.sh — BUILD-TIME installer for the pinned Open VSX set.
 # Runs as root during the devbox-claude-vscode image build (not at runtime).
 #
-# Reads extensions.txt (publisher.name@version [target]) and installs each
-# pinned VSIX from Open VSX into /opt/code-server/extensions. The boot drop-in
-# (vscode-boot-code-server.sh) syncs this baked set onto the PVC extensions dir
-# at start, so agents need no marketplace network at boot.
+# Reads extensions.txt (publisher.name@version [target]), downloads each pinned
+# VSIX from Open VSX, keeps it in the image at /opt/code-server/vsix, and
+# records `id@version <path>` lines in /opt/code-server/baked.txt. Each VSIX is
+# validated at build by installing it into a throwaway extensions dir. Nothing
+# is pre-installed into a baked folder anymore: the boot drop-in
+# (vscode-boot-code-server.sh) seeds the PVC through code-server's own installer
+# (once per PVC, by id@version), so extensions land registered in
+# extensions.json under a single folder and user uninstalls stick.
 #
 # Platform handling: for platform-specific extensions (e.g.
 # Anthropic.claude-code — Open VSX's *default* build is alpine-arm64) the
@@ -15,7 +19,8 @@
 set -euo pipefail
 
 LIST="${1:-/opt/code-server/extensions.txt}"
-DEST="${2:-/opt/code-server/extensions}"
+VSIX_DIR=/opt/code-server/vsix
+MANIFEST=/opt/code-server/baked.txt
 
 arch=$(dpkg --print-architecture)
 case "$arch" in
@@ -24,7 +29,8 @@ case "$arch" in
   *)     target="" ;;
 esac
 
-mkdir -p "$DEST"
+mkdir -p "$VSIX_DIR"
+: > "$MANIFEST"
 
 while read -r ext want_target _; do
   case "$ext" in ''|'#'*) continue ;; esac
@@ -48,9 +54,15 @@ while read -r ext want_target _; do
   done
   [ -s "$vsix" ] || { echo "install-extensions: FAILED to download ${ext}"; exit 1; }
   sha256sum "$vsix"
-  code-server --extensions-dir "$DEST" --install-extension "$vsix"
-  rm -f "$vsix"
+
+  id=$(printf '%s' "$pin" | tr 'A-Z' 'a-z')            # code-server lists ids lowercase
+  keep="$VSIX_DIR/${id}@${ver}.vsix"
+  mv "$vsix" "$keep"
+  printf '%s@%s %s\n' "$id" "$ver" "$keep" >> "$MANIFEST"
+  # build-time validation: it must install cleanly
+  code-server --extensions-dir /tmp/ext-validate --install-extension "$keep"
 done < "$LIST"
 
-echo "install-extensions: baked set:"
-code-server --extensions-dir "$DEST" --list-extensions --show-versions
+echo "install-extensions: baked set validated:"
+code-server --extensions-dir /tmp/ext-validate --list-extensions --show-versions
+rm -rf /tmp/ext-validate

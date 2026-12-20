@@ -30,11 +30,34 @@ if [ -f /etc/code-server/machine-settings.json ]; then
   cp /etc/code-server/machine-settings.json "$DATA_DIR/Machine/settings.json"
 fi
 
-# Sync the build-time baked extension set (/opt/code-server/extensions) onto
-# the PVC extensions dir. -n never clobbers runtime-installed extensions; a
-# version bump lands as a second dir and code-server loads the higher version.
-if [ -d /opt/code-server/extensions ]; then
-  cp -rn /opt/code-server/extensions/. "$EXT_DIR"/ 2>/dev/null || true
+# Seed the baked set through code-server's own installer, so each extension is registered
+# in extensions.json under one folder. Rules:
+#  - an id@version already installed (in ANY folder form, e.g. with a -linux-x64 or
+#    -universal suffix) is not installed again: no duplicates;
+#  - each id@version is seeded at most ONCE per PVC (recorded in $SEEDED), so an extension
+#    the user uninstalls stays uninstalled; a NEW baked version is seeded once.
+SEEDED="$DATA_DIR/.baked-extensions-seeded"
+if [ -f /opt/code-server/baked.txt ]; then
+  touch "$SEEDED"
+  installed=$(code-server --extensions-dir "$EXT_DIR" --list-extensions --show-versions 2>/dev/null | tr 'A-Z' 'a-z')
+  while read -r idver vsix; do
+    [ -n "$idver" ] || continue
+    grep -qxF "$idver" "$SEEDED" && continue
+    if ! printf '%s\n' "$installed" | grep -qxF "$idver"; then
+      code-server --extensions-dir "$EXT_DIR" --user-data-dir "$DATA_DIR" \
+          --install-extension "$vsix" >>"$LOG" 2>&1 \
+        || { echo "vscode-boot: seeding $idver failed" >>"$LOG"; continue; }
+    fi
+    echo "$idver" >> "$SEEDED"
+  done < /opt/code-server/baked.txt
+fi
+# Report (don't delete) folders that extensions.json doesn't reference, e.g. leftovers from
+# the old cp -rn seeding. They aren't loaded; the operator removes them.
+if [ -f "$EXT_DIR/extensions.json" ]; then
+  for d in "$EXT_DIR"/*/; do
+    n=$(basename "$d")
+    grep -q "\"$n\"" "$EXT_DIR/extensions.json" || echo "vscode-boot: unregistered extension folder: $n" >>"$LOG"
+  done
 fi
 
 # Keep XDG data on the PVC too (code-server + extension state land there).
