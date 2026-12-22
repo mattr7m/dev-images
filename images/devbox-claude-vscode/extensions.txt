@@ -9,7 +9,7 @@
 #     (linux-x64 on amd64, linux-arm64 on arm64); universal extensions ship
 #     without one.
 #
-# code-server 4.102.0 is built on VS Code 1.102.0; every pin below meets its
+# code-server 4.151.0 is built on VS Code 1.151.0; every pin below meets its
 # engine requirement. Open VSX only — Microsoft-marketplace-only extensions
 # are unavailable.
 
@@ -24,7 +24,7 @@ Leathong.openscad-language-support@2.0.1
 # Claude Code CLI (newer than the image's CLAUDE_CODE_VERSION); picks up the
 # agent's /home/claude/.claude login and /etc/claude-code managed settings.
 # Updates often — bump deliberately (see claude-code-version-currency.md).
-Anthropic.claude-code@2.1.352
+Anthropic.claude-code@2.1.356
 
 # Jinja template syntax
 wholroyd.jinja@0.0.10
