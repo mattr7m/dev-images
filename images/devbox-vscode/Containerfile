@@ -11,7 +11,7 @@ LABEL org.opencontainers.image.source="https://github.com/mattr7m/dev-images"
 
 # code-server — pinned version (upstream install.sh defaults to latest, so we pass
 # --version explicitly). Retry-loop the network fetch; no unpinned refs.
-ARG CODE_SERVER_VERSION="4.102.0"
+ARG CODE_SERVER_VERSION="4.151.0"
 
 USER 0
 

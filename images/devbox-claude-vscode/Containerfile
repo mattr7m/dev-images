@@ -13,7 +13,7 @@ FROM devbox-claude
 LABEL org.opencontainers.image.source="https://github.com/mattr7m/dev-images"
 
 # code-server — same pinned version as devbox-vscode (single source of truth).
-ARG CODE_SERVER_VERSION="4.102.0"
+ARG CODE_SERVER_VERSION="4.151.0"
 
 USER 0
 
