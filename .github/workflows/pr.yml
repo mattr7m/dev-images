@@ -51,6 +51,9 @@ jobs:
           for IMG in devbox-vscode devbox-claude-vscode; do
             echo "== smoke: $IMG =="
             docker run --rm --user 1000 --entrypoint code-server localhost/$IMG:latest --version
+            # No root-owned code-server state left under /tmp by the build (UID 1000 must own it).
+            left=$(docker run --rm --user 1000 --entrypoint sh localhost/$IMG:latest -c 'find /tmp/.config /tmp/.local /tmp/.cache -maxdepth 3 -name code-server -user 0 2>/dev/null')
+            [ -z "$left" ] || { echo "::error::$IMG has root-owned code-server state under /tmp: $left"; exit 1; }
             docker run -d --name smoke-$IMG --user 1000 --entrypoint sleep localhost/$IMG:latest 600
             # A postStart exec returns only when the launcher's output closes, so pipe it
             # through cat: a launcher that leaves code-server holding its stdout hangs here.

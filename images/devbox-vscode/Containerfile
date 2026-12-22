@@ -22,6 +22,12 @@ RUN for i in $(seq 1 $RETRY_COUNT); do \
     done; \
     code-server --version
 
+# The installer and `code-server --version` ran as root with HOME=/tmp, leaving root-owned
+# code-server config/data/cache dirs under /tmp. At runtime (UID 1000) code-server can't
+# write there (config.yaml, heartbeat EACCES). Remove them; code-server recreates them as
+# the runtime user. Same cleanup as devbox-claude-vscode.
+RUN rm -rf /tmp/.local/share/code-server /tmp/.config/code-server /tmp/.cache/code-server
+
 # Shared launcher script (single-sourced — COPY'd into both -vscode derivatives).
 COPY images/devbox-vscode/scripts/start-code-server.sh /usr/local/bin/start-code-server.sh
 RUN chmod +x /usr/local/bin/start-code-server.sh
