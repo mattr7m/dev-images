@@ -52,12 +52,26 @@ jobs:
             echo "== smoke: $IMG =="
             docker run --rm --user 1000 --entrypoint code-server localhost/$IMG:latest --version
             docker run -d --name smoke-$IMG --user 1000 --entrypoint sleep localhost/$IMG:latest 600
-            docker exec smoke-$IMG start-code-server.sh
+            # A postStart exec returns only when the launcher's output closes, so pipe it
+            # through cat: a launcher that leaves code-server holding its stdout hangs here.
+            timeout 20 sh -c "docker exec smoke-$IMG start-code-server.sh | cat" \
+              || { echo "::error::$IMG start-code-server.sh did not return with its output closed (would hang a postStart hook)"; exit 1; }
             ok=""
             for i in $(seq 1 15); do
               docker exec smoke-$IMG curl -fsS http://127.0.0.1:8080/healthz && ok=1 && break || sleep 2
             done
             [ -n "$ok" ] || { echo "::error::$IMG healthz never came up"; exit 1; }
+            # code-server creates its dirs non-recursively: a missing extensions dir breaks
+            # every extension scan (and drops built-in git).
+            docker exec smoke-$IMG test -d /tmp/.vscode-server/extensions \
+              || { echo "::error::$IMG extensions dir was not created"; exit 1; }
+            sleep 5
+            if docker exec smoke-$IMG grep -q "Unable to resolve nonexistent file" /tmp/code-server.log; then
+              docker exec smoke-$IMG tail -20 /tmp/code-server.log
+              echo "::error::$IMG code-server could not resolve its extensions dir"; exit 1
+            fi
+            docker exec smoke-$IMG sh -c 'grep -l -a -- "--disable-workspace-tru[s]t" /proc/*/cmdline 2>/dev/null | head -1' | grep -q . \
+              || { echo "::error::$IMG code-server is not running with --disable-workspace-trust"; exit 1; }
             docker exec smoke-$IMG start-code-server.sh | grep -q "already running"
             docker rm -f smoke-$IMG
           done
