@@ -235,7 +235,7 @@ jobs:
           docker run --rm --user 1000 --entrypoint sh localhost/devbox-claude-vscode:latest -c '
             test ! -e /opt/code-server/extensions || { echo "leftover /opt/code-server/extensions in image"; exit 1; }
             test ! -e /tmp/ext-validate || { echo "leftover /tmp/ext-validate in image"; exit 1; }
-            for want in leathong.openscad-language-support@2.0.1 anthropic.claude-code@2.1.352 wholroyd.jinja@0.0.10 tuttieee.emacs-mcx@0.111.11; do
+            for want in leathong.openscad-language-support@2.0.1 anthropic.claude-code@2.1.356 wholroyd.jinja@0.0.10 tuttieee.emacs-mcx@0.111.11; do
               line=$(grep "^${want} " /opt/code-server/baked.txt) || { echo "missing $want in baked.txt"; cat /opt/code-server/baked.txt; exit 1; }
               test -f "${line#* }" || { echo "VSIX missing: ${line#* }"; exit 1; }
             done'
@@ -243,7 +243,7 @@ jobs:
           # is alpine-arm64): install the kept VSIX into a throwaway dir and
           # check the bundled native binary's ELF e_machine == 0x3e.
           docker run --rm --user 1000 --entrypoint sh localhost/devbox-claude-vscode:latest -c '
-            code-server --extensions-dir /tmp/ext-check --install-extension /opt/code-server/vsix/anthropic.claude-code@2.1.352.vsix >/dev/null
+            code-server --extensions-dir /tmp/ext-check --install-extension /opt/code-server/vsix/anthropic.claude-code@2.1.356.vsix >/dev/null
             d=$(find /tmp/ext-check -maxdepth 1 -type d -iname "anthropic.claude-code-*" | head -1)
             [ -n "$d" ] || { echo "claude-code extension dir not found"; exit 1; }
             f=$(find "$d" -type f -size +5M | while read -r x; do
@@ -278,7 +278,7 @@ jobs:
           # first hook run seeds the whole baked set
           docker exec ccv-seed /etc/claude-agent-boot.d/60-code-server.sh
           exts=$(list_exts)
-          for want in leathong.openscad-language-support@2.0.1 anthropic.claude-code@2.1.352 wholroyd.jinja@0.0.10 tuttieee.emacs-mcx@0.111.11; do
+          for want in leathong.openscad-language-support@2.0.1 anthropic.claude-code@2.1.356 wholroyd.jinja@0.0.10 tuttieee.emacs-mcx@0.111.11; do
             printf '%s\n' "$exts" | grep -qxF "$want" || fail "$want not seeded (got: $exts)"
           done
           # each id lands in exactly one folder — no -linux-x64/-universal duplicates
