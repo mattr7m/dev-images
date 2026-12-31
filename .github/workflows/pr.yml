@@ -315,13 +315,22 @@ jobs:
             mkdir -p /workspace/repos/acme/toolkit /workspace/repos/acme/widget "/workspace/repos/acme/widget@feature-x"
             for d in toolkit widget "widget@feature-x"; do git -C "/workspace/repos/acme/$d" init -q; done
             mkdir -p /tmp/stubbin
-            printf "#!/bin/sh\nprintf \"%%s\\\\n\" \"\$*\" >> /tmp/claude-args\nexec sleep 300\n" > /tmp/stubbin/claude
+            printf "#!/bin/sh\nprintf \"%%s\\\\n\" \"\$*\" >> /tmp/claude-args\n[ -e .fail ] && exit 1\nexec sleep 300\n" > /tmp/stubbin/claude
             chmod +x /tmp/stubbin/claude'
+          # What is saved under each tree's ID: toolkit has a conversation, widget a file without
+          # one, widget@feature-x nothing.
+          tree_id() { python3 -c 'import sys,uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "claude-tmux:" + sys.argv[1]))' "/workspace/repos/acme/$1"; }
+          save() {
+            docker exec ccv-sess sh -c 'mkdir -p "$1" && printf "%s\n" "$3" > "$1/$2.jsonl"' sh \
+              "/home/claude/.claude/projects/-workspace-repos-acme-$1" "$(tree_id "$1")" "$2"
+          }
+          save toolkit '{"type":"user","message":{"role":"user","content":"hi"}}'
+          save widget '{"type":"mode","mode":"normal"}'
           run_hook() {
             docker exec ccv-sess tmux kill-server 2>/dev/null || true
             # -n main: tmux names the initial window after its command (sh) by
             # default; pin it so the expected window set is exact.
-            docker exec ccv-sess tmux new-session -d -s main -c /workspace -n main
+            docker exec -e HOME=/home/claude ccv-sess tmux new-session -d -s main -c /workspace -n main
             docker exec -e PATH=/tmp/stubbin:/usr/local/bin:/usr/bin:/bin \
               -e CLAUDE_REPO_SESSIONS="${1:-}" -e CLAUDE_REPO_SESSIONS_MAX="${2:-}" \
               ccv-sess /etc/claude-agent-boot.d/70-repo-sessions.sh
@@ -332,9 +341,13 @@ jobs:
           [ "$got" = "main toolkit widget widget:feature-x " ] || { echo "::error::cap=3 got: $got"; docker rm -f ccv-sess; exit 1; }
           # fixed per-tree session ID: same derivation as claude_in —
           # uuid5(NAMESPACE_URL, "claude-tmux:" + tree)
-          want_id=$(python3 -c 'import sys,uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "claude-tmux:" + sys.argv[1]))' /workspace/repos/acme/toolkit)
-          docker exec ccv-sess grep -qF -- "--resume $want_id" /tmp/claude-args \
-            || { echo "::error::no --resume $want_id in claude args"; docker exec ccv-sess cat /tmp/claude-args; docker rm -f ccv-sess; exit 1; }
+          # A conversation is resumed; an empty file is renamed and its ID started fresh; so is a new ID.
+          for want in "--resume $(tree_id toolkit)" "--session-id $(tree_id widget)" "--session-id $(tree_id widget@feature-x)"; do
+            docker exec ccv-sess grep -qxF -- "$want" /tmp/claude-args \
+              || { echo "::error::no '$want' in claude args"; docker exec ccv-sess cat /tmp/claude-args; docker rm -f ccv-sess; exit 1; }
+          done
+          saved=$(docker exec ccv-sess sh -c 'cd /home/claude/.claude/projects && ls ./*/* | sed "s/.*jsonl/jsonl/; s/[0-9]*$//" | sort | tr "\n" " "')
+          [ "$saved" = "jsonl jsonl.empty- " ] || { echo "::error::saved sessions afterwards: $saved"; docker rm -f ccv-sess; exit 1; }
           # --continue must never appear: it adopts another process's conversation
           docker exec ccv-sess sh -c '! grep -q -- --continue /tmp/claude-args' \
             || { echo "::error::--continue used in restore"; docker exec ccv-sess cat /tmp/claude-args; docker rm -f ccv-sess; exit 1; }
@@ -347,6 +360,12 @@ jobs:
           [ "$again" = "$got" ] || { echo "::error::hook re-run added windows: $again (was $got)"; docker rm -f ccv-sess; exit 1; }
           got=$(run_hook true 2)
           [ "$(echo "$got" | wc -w)" -eq 3 ] || { echo "::error::cap=2 got: $got"; docker rm -f ccv-sess; exit 1; }
+          # Claude fails to start: the window stays open, with the reason on screen
+          docker exec ccv-sess touch /workspace/repos/acme/toolkit/.fail
+          got=$(run_hook true 3)
+          [ "$got" = "main toolkit widget widget:feature-x " ] || { echo "::error::a failed window closed, left: $got"; docker rm -f ccv-sess; exit 1; }
+          docker exec ccv-sess tmux capture-pane -p -t main:toolkit | grep -q "failed (exit 1)" \
+            || { echo "::error::no reason shown in the failed window"; docker rm -f ccv-sess; exit 1; }
           got=$(run_hook "" "")
           [ "$got" = "main " ] || { echo "::error::flag unset got: $got"; docker rm -f ccv-sess; exit 1; }
           docker rm -f ccv-sess
