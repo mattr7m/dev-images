@@ -346,7 +346,7 @@ jobs:
             docker exec ccv-sess grep -qxF -- "$want" /tmp/claude-args \
               || { echo "::error::no '$want' in claude args"; docker exec ccv-sess cat /tmp/claude-args; docker rm -f ccv-sess; exit 1; }
           done
-          saved=$(docker exec ccv-sess sh -c 'cd /home/claude/.claude/projects && ls */* | sed "s/.*jsonl/jsonl/; s/[0-9]*$//" | sort | tr "\n" " "')
+          saved=$(docker exec ccv-sess sh -c 'cd /home/claude/.claude/projects && ls ./*/* | sed "s/.*jsonl/jsonl/; s/[0-9]*$//" | sort | tr "\n" " "')
           [ "$saved" = "jsonl jsonl.empty- " ] || { echo "::error::saved sessions afterwards: $saved"; docker rm -f ccv-sess; exit 1; }
           # --continue must never appear: it adopts another process's conversation
           docker exec ccv-sess sh -c '! grep -q -- --continue /tmp/claude-args' \
