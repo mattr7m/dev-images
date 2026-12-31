@@ -3,11 +3,12 @@
 # claude-agent-boot.sh via /etc/claude-agent-boot.d after `main` exists.
 #
 # Opt-in per-repo Claude session restore: opens ONE tmux window per git
-# working tree under /workspace/repos, each running `claude --resume <id> ||
-# claude --session-id <id>` with cwd = that tree, where <id> is a FIXED
-# per-tree session ID (uuid5 of the tree path) — never "the most recent
-# conversation in this directory", which may belong to another process (e.g.
-# the VS Code extension) and would then be adopted by two writers at once.
+# working tree under /workspace/repos, with cwd = that tree. Each runs
+# `claude --resume <id>`, or `claude --session-id <id>` if nothing has been said
+# under that ID yet, where <id> is a FIXED per-tree session ID (uuid5 of the
+# tree path) — never "the most recent conversation in this directory", which may
+# belong to another process (e.g. the VS Code extension) and would then be
+# adopted by two writers at once.
 # Covers clones at <owner>/<repo> and worktrees at <owner>/<repo>@<branch>;
 # window names follow the kube-open-code-agent README's claude_in convention:
 # <repo> / <repo>:<branch>. Idempotent: a tree that already has a window (by
@@ -41,6 +42,22 @@ mapfile -t trees < <(
   done | sort -rn | cut -f2- | head -n "$MAX"
 )
 
+# Runs in each window, and picks how to start from what is saved under the ID. A file without a
+# conversation in it (a session closed before its first message can leave one) makes both
+# `--resume` and `--session-id` fail, so it is renamed first. If claude fails, the window stays open
+# as a shell, with the reason on screen. claude_in in the kube-open-code-agent README has the same
+# lines: change both.
+# shellcheck disable=SC2016  # expanded in the window, not here
+LAUNCH='
+    id=$1; claude=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+    f=$(ls "$claude"/projects/*/"$id".jsonl 2>/dev/null | head -n 1)
+    if [ -n "$f" ] && grep -qE "\"type\": ?\"(user|assistant)\"" "$f"; then how=--resume
+    else how=--session-id; [ -z "$f" ] || mv "$f" "$f.empty-$(date +%s)"; fi
+    claude "$how" "$id"; rc=$?
+    [ "$rc" -eq 0 ] && exit
+    echo; echo "claude $how $id failed (exit $rc). This window is now a shell; exit closes it."
+    exec bash'
+
 for tree in "${trees[@]}"; do
   base=$(basename "$tree")
   name="${base%%@*}"
@@ -57,5 +74,5 @@ for tree in "${trees[@]}"; do
   id=$(python3 -c 'import sys,uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "claude-tmux:" + sys.argv[1]))' "$tree")
   # -t "main:" — the trailing colon forces SESSION interpretation; a bare
   # `main` also matches a window *named* main and then collides on its index.
-  tmux new-window -d -t "main:" -c "$tree" -n "$name" "claude --resume $id || claude --session-id $id" || true
+  tmux new-window -d -t "main:" -c "$tree" -n "$name" sh -c "$LAUNCH" sh "$id" || true
 done

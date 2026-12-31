@@ -37,7 +37,7 @@ of the boot script — the shim and `main` are the pod's health contract.
 | `PASSWORD` | *(unset)* | code-server password. Auth is **always** `--auth password` — never `--auth none`. Unset ⇒ code-server generates a random password (fails closed). |
 | `CODE_SERVER_WORKSPACE_TRUST` | `false` | Workspace trust is disabled by default (`--disable-workspace-trust`) — the agent shares the tree with a full shell and Restricted Mode would disable built-in git. Set `true` to re-enable. |
 | `CLAUDE_MAIN_SESSION` | `true` | `false` ⇒ `main` runs a plain shell at `/workspace` instead of an idle Claude process — for repo-centric agents whose Claude sessions live in per-repo windows (`main` stays the attach point and the host of the restored windows). `true` is the unchanged `devbox-claude` default (`claude --continue \|\| claude` in `main`). Ignored in headless mode, where `main` *is* the work session. |
-| `CLAUDE_REPO_SESSIONS` | `false` | `true` ⇒ after `main`, open one tmux window per git working tree under `/workspace/repos` (clones `<owner>/<repo>`, worktrees `<owner>/<repo>@<branch>`), each running `claude --resume <id> \|\| claude --session-id <id>` with cwd = that tree, `<id>` being the fixed per-tree session ID (below). Window names: `<repo>` / `<repo>:<branch>`. Idempotent: a tree that already has a window is skipped. Never in headless mode. |
+| `CLAUDE_REPO_SESSIONS` | `false` | `true` ⇒ after `main`, open one tmux window per git working tree under `/workspace/repos` (clones `<owner>/<repo>`, worktrees `<owner>/<repo>@<branch>`), each running `claude --resume <id>`, or `claude --session-id <id>` if nothing has been said under that ID yet, with cwd = that tree, `<id>` being the fixed per-tree session ID (below). Window names: `<repo>` / `<repo>:<branch>`. Idempotent: a tree that already has a window is skipped. Never in headless mode. |
 | `CLAUDE_REPO_SESSIONS_MAX` | `3` | Cap on restored windows (each is a Claude process inside the pod's 12Gi); keeps the most recently used trees (by working-tree mtime). |
 
 Inherited from `devbox-claude`: `CLAUDE_MODE` (`interactive`/`headless`), the
@@ -54,6 +54,12 @@ conversation in this directory", which may be another process's (e.g. the VS
 Code extension's) — two processes then append to one transcript and messages
 are lost. Reference value: `/workspace/repos/mattr7m/power-chest` →
 `2aa73ffc-2d15-5161-806c-1b8b47823df7`.
+
+A session closed before its first message can leave a file with no conversation
+under its ID, and then both `--resume` and `--session-id` refuse that ID. The
+hook renames such a file to `<id>.jsonl.empty-<time>` and starts fresh; it never
+touches a file with a conversation in it. If Claude fails to start, the window
+stays open as a shell with the reason on screen.
 
 ## Agent CR side
 
