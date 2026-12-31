@@ -318,7 +318,7 @@ jobs:
             printf "#!/bin/sh\nprintf \"%%s\\\\n\" \"\$*\" >> /tmp/claude-args\n[ -e .fail ] && exit 1\nexec sleep 300\n" > /tmp/stubbin/claude
             chmod +x /tmp/stubbin/claude'
           # What is saved under each tree's ID: toolkit has a conversation, widget a file without
-          # one, widget@feature-x nothing.
+          # one.
           tree_id() { python3 -c 'import sys,uuid; print(uuid.uuid5(uuid.NAMESPACE_URL, "claude-tmux:" + sys.argv[1]))' "/workspace/repos/acme/$1"; }
           save() {
             docker exec ccv-sess sh -c 'mkdir -p "$1" && printf "%s\n" "$3" > "$1/$2.jsonl"' sh \
@@ -326,6 +326,10 @@ jobs:
           }
           save toolkit '{"type":"user","message":{"role":"user","content":"hi"}}'
           save widget '{"type":"mode","mode":"normal"}'
+          # widget@feature-x: pinned to a conversation that was started under another ID
+          pinned=11111111-2222-4333-8444-555555555555
+          docker exec ccv-sess sh -c 'cd /home/claude/.claude && mkdir -p tree-sessions projects/-pinned &&
+            echo "$2" > "tree-sessions/$1" && echo "{\"type\":\"user\"}" > "projects/-pinned/$2.jsonl"' sh "$(tree_id widget@feature-x)" "$pinned"
           run_hook() {
             docker exec ccv-sess tmux kill-server 2>/dev/null || true
             # -n main: tmux names the initial window after its command (sh) by
@@ -341,13 +345,13 @@ jobs:
           [ "$got" = "main toolkit widget widget:feature-x " ] || { echo "::error::cap=3 got: $got"; docker rm -f ccv-sess; exit 1; }
           # fixed per-tree session ID: same derivation as claude_in —
           # uuid5(NAMESPACE_URL, "claude-tmux:" + tree)
-          # A conversation is resumed; an empty file is renamed and its ID started fresh; so is a new ID.
-          for want in "--resume $(tree_id toolkit)" "--session-id $(tree_id widget)" "--session-id $(tree_id widget@feature-x)"; do
+          # A conversation is resumed; an empty file is renamed and its ID started fresh; a pin wins.
+          for want in "--resume $(tree_id toolkit)" "--session-id $(tree_id widget)" "--resume $pinned"; do
             docker exec ccv-sess grep -qxF -- "$want" /tmp/claude-args \
               || { echo "::error::no '$want' in claude args"; docker exec ccv-sess cat /tmp/claude-args; docker rm -f ccv-sess; exit 1; }
           done
           saved=$(docker exec ccv-sess sh -c 'cd /home/claude/.claude/projects && ls ./*/* | sed "s/.*jsonl/jsonl/; s/[0-9]*$//" | sort | tr "\n" " "')
-          [ "$saved" = "jsonl jsonl.empty- " ] || { echo "::error::saved sessions afterwards: $saved"; docker rm -f ccv-sess; exit 1; }
+          [ "$saved" = "jsonl jsonl jsonl.empty- " ] || { echo "::error::saved sessions afterwards: $saved"; docker rm -f ccv-sess; exit 1; }
           # --continue must never appear: it adopts another process's conversation
           docker exec ccv-sess sh -c '! grep -q -- --continue /tmp/claude-args' \
             || { echo "::error::--continue used in restore"; docker exec ccv-sess cat /tmp/claude-args; docker rm -f ccv-sess; exit 1; }

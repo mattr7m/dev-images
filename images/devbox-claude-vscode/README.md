@@ -55,6 +55,10 @@ Code extension's) — two processes then append to one transcript and messages
 are lost. Reference value: `/workspace/repos/mattr7m/power-chest` →
 `2aa73ffc-2d15-5161-806c-1b8b47823df7`.
 
+The operator can pin another conversation to a tree with `claude_pin` (same
+README): the hook then resumes the ID saved in
+`~/.claude/tree-sessions/<fixed id>`.
+
 A session closed before its first message can leave a file with no conversation
 under its ID, and then both `--resume` and `--session-id` refuse that ID. The
 hook renames such a file to `<id>.jsonl.empty-<time>` and starts fresh; it never

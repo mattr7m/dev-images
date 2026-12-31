@@ -50,6 +50,7 @@ mapfile -t trees < <(
 # shellcheck disable=SC2016  # expanded in the window, not here
 LAUNCH='
     id=$1; claude=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+    pin=$(cat "$claude/tree-sessions/$id" 2>/dev/null); id=${pin:-$id}   # set by claude_pin
     f=$(ls "$claude"/projects/*/"$id".jsonl 2>/dev/null | head -n 1)
     if [ -n "$f" ] && grep -qE "\"type\": ?\"(user|assistant)\"" "$f"; then how=--resume
     else how=--session-id; [ -z "$f" ] || mv "$f" "$f.empty-$(date +%s)"; fi
